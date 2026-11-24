@@ -2316,31 +2316,38 @@ async function onSchedPdfChosen(){
     const pdf = await pdfjsLib.getDocument({data:new Uint8Array(buf)}).promise;
     const byId = {}, names = {};
     let pages = 0;
+    let badPages = 0;
     for(let p=1; p<=pdf.numPages; p++){
-      const page = await pdf.getPage(p);
-      const vp = page.getViewport({scale:1});
-      const tc = await page.getTextContent();
-      const items = [];
-      tc.items.forEach(i=>{
-        const s = (i.str||'').trim();
-        if(!s) return;
-        items.push({s, x:i.transform[4], xMax:i.transform[4]+i.width, y:vp.height-i.transform[5], h:i.height});
-      });
-      const r = parseScheduleItems(items);
-      if(!r) continue;
-      pages++;
-      const id = normId(r.id);
-      byId[id] = r.days; names[id] = r.name;
+      try{
+        const page = await pdf.getPage(p);
+        const vp = page.getViewport({scale:1});
+        const tc = await page.getTextContent();
+        const items = [];
+        tc.items.forEach(i=>{
+          const s = (i.str||'').trim();
+          if(!s) return;
+          items.push({s, x:i.transform[4], xMax:i.transform[4]+i.width, y:vp.height-i.transform[5], h:i.height});
+        });
+        const r = parseScheduleItems(items);
+        if(!r) continue;
+        const id = normId(r.id);
+        if(!id) continue;
+        pages++;
+        byId[id] = r.days || {}; names[id] = r.name || '';
+      }catch(pe){ badPages++; console.error('schedule page '+p, pe); }
     }
+    if(badPages) console.warn('schedule: '+badPages+' pages failed');
     if(!pages){ st.innerHTML = '<span style="color:var(--absence)">לא נמצאו מערכות שעות של מורות בקובץ. נא לוודא שזה קובץ מערכת השעות.</span>'; return; }
-    sysSchedule = {fromYM:(sysSchedule && sysSchedule.fromYM) || SCHED_FROM_DEFAULT, fromSet:!!(sysSchedule && sysSchedule.fromSet), byId, names, fileName:f.name, savedAt:Date.now()};
-    await saveScheduleDoc();
+    const prevSched = sysSchedule;
+    sysSchedule = JSON.parse(JSON.stringify({fromYM:(prevSched && prevSched.fromYM) || SCHED_FROM_DEFAULT, fromSet:!!(prevSched && prevSched.fromSet), byId, names, fileName:f.name, savedAt:Date.now()}));
+    try{ await saveScheduleDoc(); }
+    catch(se){ sysSchedule = prevSched; console.error(se); st.innerHTML = '<span style="color:var(--absence)">נקרא בהצלחה אבל השמירה בענן נכשלה: '+escapeHtml(String(se && (se.code||se.message) || se))+'</span>'; return; }
     document.getElementById('schedPdfInput').value = '';
     renderSchedPanel();
     st.textContent = `נקראו ${pages} מורות. מערכת השעות נשמרה.`;
   }catch(e){
     console.error(e);
-    st.innerHTML = '<span style="color:var(--absence)">שגיאה בקריאת הקובץ או בשמירה. נסי שוב.</span>';
+    st.innerHTML = '<span style="color:var(--absence)">שגיאה בקריאת הקובץ: '+escapeHtml(String(e && (e.message||e.name) || e))+'</span>';
   }
 }
 async function schedFromShift(d){

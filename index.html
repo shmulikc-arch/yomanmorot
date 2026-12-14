@@ -371,6 +371,7 @@
   .sub-row select, .sub-row input{ padding:8px 10px; border-radius:8px; border:1px solid var(--line); font-family:'Assistant',sans-serif; background:var(--bg); }
   .sub-row select{ min-width:200px; flex:1 1 200px; }
   .sub-row input[type=number]{ width:80px; } .sub-row input[type=text]{ width:110px; }
+  .sub-row input.sub-note{ width:auto; flex:1 1 220px; min-width:160px; background:#fffbe9; }
   .sub-id{ min-width:90px; font-size:0.88rem; color:var(--ink-soft); }
   .sub-x{ background:none; border:none; cursor:pointer; font-size:1rem; color:var(--absence); }
 
@@ -782,6 +783,7 @@
       <div><input type="date" id="maternityFrom"></div>
       <div><input type="date" id="maternityTo"></div>
     </div>
+    <div class="hint" id="maternityExisting" style="margin-bottom:8px;"></div>
     <label>הערה (לא חובה)</label>
     <textarea id="maternityNote" rows="2" placeholder="פירוט קצר..."></textarea>
     <div class="hint" style="margin-top:8px;">כל התאריכים בטווח יסומנו כחופשת לידה, ללא קשר לימי העבודה של המורה.</div>
@@ -1530,10 +1532,40 @@ function openMaternityModal(){
   const t = teachers.find(x=>x.id===activeTeacherId);
   if(!t) return;
   document.getElementById('maternityModalSub').textContent = t.name;
-  document.getElementById('maternityFrom').value = '';
-  document.getElementById('maternityTo').value = '';
-  document.getElementById('maternityNote').value = '';
+  /* אם כבר קיימת חופשת לידה (בלוק ימים רצוף): מציגים אותה לעריכה, במקום טווח ריק */
+  const blk = maternityBlockFor(t);
+  maternityEditing = blk;
+  document.getElementById('maternityFrom').value = blk ? blk.from : '';
+  document.getElementById('maternityTo').value = blk ? blk.to : '';
+  document.getElementById('maternityNote').value = blk ? (blk.note||'') : '';
+  document.getElementById('maternityExisting').innerHTML = blk
+    ? `קיימת חופשת לידה מ-${fmtDMY(blk.from)} עד ${fmtDMY(blk.to)}. אפשר לשנות את התאריכים, וימים שיוצאו מהטווח יחזרו לימים רגילים. <button class="btn btn-secondary" style="padding:2px 10px;margin-inline-start:6px;" onclick="deleteMaternityBlock()">מחיקת חופשת הלידה</button>`
+    : '';
   document.getElementById('maternityModalOverlay').style.display = 'flex';
+}
+let maternityEditing = null;
+function maternityBlockFor(t){
+  const recs = absencesCache[t.id] || {};
+  const dates = Object.keys(recs).filter(d=>recs[d] && recs[d].type==='maternity').sort();
+  if(!dates.length) return null;
+  const blocks = [];
+  let cur = null;
+  const dayDiff = (a,b)=> Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000);
+  dates.forEach(d=>{
+    if(cur && dayDiff(cur.to,d)===1){ cur.to = d; cur.days.push(d); }
+    else { cur = {from:d, to:d, days:[d], note:recs[d].note||''}; blocks.push(cur); }
+  });
+  const ms = `${viewYear}-${pad2(viewMonth+1)}-01`, me = `${viewYear}-${pad2(viewMonth+1)}-31`;
+  return blocks.find(b=>b.from<=me && b.to>=ms) || blocks[blocks.length-1];
+}
+async function deleteMaternityBlock(){
+  const t = teachers.find(x=>x.id===activeTeacherId);
+  if(!t || !maternityEditing) return;
+  if(!confirm('למחוק את חופשת הלידה של '+t.name+' ('+fmtDMY(maternityEditing.from)+' עד '+fmtDMY(maternityEditing.to)+')?')) return;
+  maternityEditing.days.forEach(d=>{ if(absencesCache[t.id][d] && absencesCache[t.id][d].type==='maternity') delete absencesCache[t.id][d]; });
+  await saveAbsences(t.id);
+  closeMaternityModal();
+  renderCalendar();
 }
 function closeMaternityModal(){ document.getElementById('maternityModalOverlay').style.display='none'; }
 
@@ -1546,6 +1578,10 @@ async function saveMaternityModal(){
   if(!fromStr || !toStr){ alert('נא לבחור טווח תאריכים'); return; }
   if(fromStr > toStr){ alert('תאריך ההתחלה חייב להיות לפני תאריך הסיום'); return; }
   if(!absencesCache[t.id]) absencesCache[t.id] = {};
+  /* ימים שהיו בחופשת הלידה הקודמת ויצאו מהטווח החדש חוזרים לימים רגילים */
+  if(maternityEditing) maternityEditing.days.forEach(x=>{
+    if((x<fromStr || x>toStr) && absencesCache[t.id][x] && absencesCache[t.id][x].type==='maternity') delete absencesCache[t.id][x];
+  });
   let d = new Date(fromStr+'T00:00:00');
   const end = new Date(toStr+'T00:00:00');
   let count = 0;
@@ -3160,8 +3196,8 @@ async function deleteSubsMonth(id){
   renderSubs();
 }
 function subsPersist(e){
-  const hasData = e.del || e.subs.some(s=>s.tid||s.hours||s.cls);
-  if(hasData) subsSaved[e.key] = {del:e.del, subs:e.subs.map(s=>({tid:s.tid||'',hours:s.hours||'',cls:s.cls||''}))};
+  const hasData = e.del || e.subs.some(s=>s.tid||s.hours||s.cls||s.note);
+  if(hasData) subsSaved[e.key] = {del:e.del, subs:e.subs.map(s=>({tid:s.tid||'',hours:s.hours||'',cls:s.cls||'',note:s.note||''}))};
   else delete subsSaved[e.key];
   return saveSubsDoc().catch(err=>{ console.error(err); alert('שגיאה בשמירה. נסי שוב.'); });
 }
@@ -3206,6 +3242,7 @@ function renderSubs(){
           <span class="sub-id">${st ? (st.idNumber ? escapeHtml(st.idNumber) : '<i>אין ת.ז. ביומן</i>') : 'ת.ז.'}</span>
           <input type="number" min="0" step="0.5" placeholder="שעות" value="${escapeHtml(String(s.hours||''))}" onchange="subsSet(${i},${j},'hours',this.value)">
           <input type="text" placeholder="כיתה" value="${escapeHtml(s.cls||'')}" onchange="subsSet(${i},${j},'cls',this.value)">
+          <input type="text" class="sub-note" placeholder="הערה (רק באתר, לא יופיע בדוח)" value="${escapeHtml(s.note||'')}" onchange="subsSet(${i},${j},'note',this.value)">
           ${e.subs.length>1?`<button class="sub-x" title="מחיקת שורה" onclick="subsDelRow(${i},${j})">✕</button>`:''}
         </div>`;
       });
@@ -3496,6 +3533,7 @@ window.editClosureRun = editClosureRun;
 window.deleteClosureRun = deleteClosureRun;
 window.onSysPdfChosen = onSysPdfChosen;
 window.onSchedPdfChosen = onSchedPdfChosen;
+window.deleteMaternityBlock = deleteMaternityBlock;
 window.sysApplyScheduleAll = sysApplyScheduleAll;
 window.schedFromShift = schedFromShift;
 window.sysMonthShift = sysMonthShift;
